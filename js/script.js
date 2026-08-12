@@ -316,8 +316,25 @@ async function initHeroWebGL() {
    * to be set before anything mounts, and a theme change needs a remount rather
    * than just new props.
    */
-  const applyBlendForTheme = () => {
-    const light = theme.current === 'light';
+  /**
+   * Which ground is this scene actually drawn on?
+   *
+   * The light-mode treatments below exist because the page ground is light.
+   * They are wrong for a scene sitting inside the dark band, which is on the
+   * black it was authored against - and since the site ships light-only, the
+   * light branch would otherwise apply there unconditionally. That is how the
+   * burst ended up at strandOpacity 0: an override written for a light page,
+   * applied to a scene on black.
+   *
+   * So the ground is read from the DOM rather than assumed from the theme.
+   */
+  const groundFor = container => {
+    const el = document.querySelector('.' + container);
+    return el && el.closest('.brauze-dark') ? 'dark' : theme.current;
+  };
+
+  const applyBlendForTheme = (ground) => {
+    const light = (ground || theme.current) === 'light';
     globalThis.__brauzeBlendDst = light ? 205 : 201;
     globalThis.__brauzeBlendSrcAlpha = light ? 201 : 200;
     globalThis.__brauzeBlendDstAlpha = light ? 205 : 201;
@@ -346,7 +363,7 @@ async function initHeroWebGL() {
     const Component = modules[entry.module][entry.exportName];
     if (typeof Component !== 'function') return null;
 
-    const forTheme = entry.themeProps && entry.themeProps[theme.current];
+    const forTheme = entry.themeProps && entry.themeProps[groundFor(entry.container)];
     const props = { ...entry.props, ...forTheme, style: { width: '100%', height: '100%' } };
     delete props.themeProps;
 
@@ -404,6 +421,11 @@ async function initHeroWebGL() {
     const snapshot = mount.innerHTML;
     let root;
     try {
+      // Per scene, not once for the page. The factors are baked into the
+      // material as it is constructed, so a scene on black and a scene on the
+      // light page cannot share one setting - it has to be right at the moment
+      // each one builds.
+      applyBlendForTheme(groundFor(entry.container));
       const tree = buildTree(entry);
       if (!tree) continue;
       root = createRoot(mount);
@@ -832,6 +854,133 @@ function initNav() {
   initStickyHeader();
 }
 
+/* --------------------------------------------------------------- hero ---- */
+
+/**
+ * Set the hero up as two columns: the headline carries the left, its supporting
+ * paragraph sits to the right of it.
+ *
+ * The block that holds them both is found from the h1 rather than by class,
+ * because those class names are generated fresh on every build - keying layout
+ * to one would work until the next run. Tagging the node here and styling the
+ * tag keeps the two apart.
+ */
+function initHeroLayout() {
+  const hero = document.querySelector('[data-brauze-name="Hero"]');
+  const h1 = hero && hero.querySelector('h1');
+  if (!h1) return;
+
+  // walk out from the headline to the first ancestor that also holds the
+  // paragraph - that is the block to split
+  let node = h1.parentElement;
+  for (let hops = 0; node && hops < 6; hops++, node = node.parentElement) {
+    const kids = [...node.children];
+    if (kids.length < 2) continue;
+    const holdsHeadline = kids.some(k => k.contains(h1));
+    const holdsCopy = kids.some(k => !k.contains(h1) && k.querySelector('p'));
+    if (holdsHeadline && holdsCopy) {
+      node.classList.add('brauze-hero-split');
+      // the column the headline is in, so the CSS can size the two differently
+      for (const k of kids) k.classList.add(k.contains(h1) ? 'brauze-hero-lead' : 'brauze-hero-aside');
+
+      // Every level between the split and the band carries its own pixel width,
+      // so widening the split alone does nothing - it is still 100% of a capped
+      // parent. Tag the chain up to the band and release the whole run at once.
+      for (let up = node; up && up !== hero; up = up.parentElement) {
+        up.classList.add('brauze-hero-wide');
+      }
+
+      // The hero was a two-column grid with a scene on the right. That scene is
+      // gone, but its box is still here holding half the row, so the text can
+      // never widen past its own track however it is styled. Retire any sibling
+      // column that is now empty - measured, not assumed, so a column that still
+      // has something in it is left alone.
+      let scan = node;
+      while (scan && scan.parentElement) {
+        const parent = scan.parentElement;
+        const cs = getComputedStyle(parent);
+        if (cs.display === 'grid' || (cs.display === 'flex' && cs.flexDirection === 'row')) {
+          for (const col of parent.children) {
+            if (col.contains(h1)) continue;
+            const empty = !col.querySelector('canvas, img, svg, video') && !col.textContent.trim();
+            if (empty && col.getBoundingClientRect().width > 1) col.classList.add('brauze-hero-empty');
+          }
+
+          // Hiding the column is only half of it. The export declares two
+          // explicit tracks, and display:none retires the item while the track
+          // it sat in stays exactly where it was - so the text keeps one half
+          // of the row and the other half is simply blank. Count what is still
+          // standing, remembering that a display:contents wrapper is not itself
+          // a column but its children are, and if only one survives say so on
+          // the parent, which is where the template can actually be collapsed.
+          const live = [];
+          for (const col of parent.children) {
+            const display = getComputedStyle(col).display;
+            if (display === 'none') continue;
+            if (display === 'contents') {
+              for (const inner of col.children) {
+                if (getComputedStyle(inner).display !== 'none') live.push(inner);
+              }
+            } else {
+              live.push(col);
+            }
+          }
+          if (live.length <= 1) parent.classList.add('brauze-hero-solo');
+          break;
+        }
+        scan = parent;
+      }
+      return;
+    }
+  }
+}
+
+/**
+ * The dark band peeks into the hero as an inset panel and straightens to full
+ * bleed as it is scrolled through. The CSS does the drawing; this only reports
+ * how far through it we are, so with no JS the band renders finished rather
+ * than stuck halfway.
+ */
+function initBandFill() {
+  const band = document.querySelector('.brauze-dark');
+  if (!band || reduceMotion.matches) return;
+
+  // Where the band's top sits before anything has been scrolled. Progress is
+  // measured against how far it has risen from there, not against the
+  // viewport: viewport intersection has the panel already two-thirds filled on
+  // first paint, because it is on screen the moment the page opens. Against
+  // rest, it starts fully inset and straightens as you scroll - which is the
+  // whole gesture.
+  let rest = 0;
+  const measure = () => {
+    rest = band.getBoundingClientRect().top + window.scrollY;
+  };
+
+  const sync = () => {
+    const header = document.querySelector('.brauze-header, header');
+    const stick = header ? header.getBoundingClientRect().height : 72;
+    // it is finished by the time its top edge reaches the header
+    const travel = Math.max(1, rest - stick);
+    const p = window.scrollY / travel;
+    band.style.setProperty('--brauze-fill', String(Math.min(1, Math.max(0, p))));
+  };
+
+  let queued = false;
+  const onScroll = () => {
+    if (queued) return;
+    queued = true;
+    requestAnimationFrame(() => { queued = false; sync(); });
+  };
+  window.addEventListener('scroll', onScroll, { passive: true });
+  window.addEventListener('resize', () => { measure(); onScroll(); }, { passive: true });
+  measure();
+  sync();
+  // the band's resting position moves once fonts land and the scenes size
+  // themselves, so take it again rather than trusting the first read
+  (document.fonts?.ready ?? Promise.resolve()).then(() => { measure(); sync(); });
+  setTimeout(() => { measure(); sync(); }, 1200);
+}
+
 /* -------------------------------------------------------------- entry ---- */
 
 const ENTRY_KEY = 'brauze-entry-seen';
@@ -911,6 +1060,8 @@ function start() {
   theme.init();
   // first, so the overlay is interactive before any of the heavy work starts
   initEntry();
+  initHeroLayout();
+  initBandFill();
   initReveal();
   initChars();
   initPulse();
