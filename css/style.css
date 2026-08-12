@@ -365,25 +365,10 @@ html.brauze-entry-open, html.brauze-entry-open body { overflow: hidden; }
 .brauze-ticks::before { left: -5px; }
 .brauze-ticks::after  { right: -5px; }
 
-/* Full-height bands, from the step list down. The hero keeps its own sizing.
-   min-height, not height: a band whose content is taller than the screen must
-   grow rather than clip, which is the failure mode of height:100vh. svh rather
-   than vh so mobile browser chrome does not make it jump on scroll.
-   Only above the breakpoint - on a phone a screen-per-section is a lot of
-   scrolling for little gain. */
-@media (min-width: 1200px) {
-  [data-brauze-name="Steps"],
-  [data-brauze-name="Partners"],
-  [data-brauze-name="Conversation"],
-  [data-brauze-name="Features"],
-  [data-brauze-name="Integrations"],
-  [data-brauze-name="Testimonials"],
-  [data-brauze-name="Statistics"],
-  [data-brauze-name="FAQ"] {
-    min-height: 100svh;
-    justify-content: center;
-  }
-}
+/* Bands size to their content, as in the template. An earlier revision gave
+   every band min-height:100svh so each one filled the screen; the template
+   does no such thing - its Steps band is 148px tall, Partners 220px - so the
+   rule was adding roughly 2700px of dead space to the home page alone. */
 
 /* Below the measure the frame has nothing to inset against, so it steps aside
    rather than crowding the content. */
